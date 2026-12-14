@@ -95,6 +95,7 @@
 #include <IOKit/IOKitLib.h>
 #include <dlfcn.h>
 #include <pthread.h>
+#include <pthread/qos.h>
 #include <execinfo.h>
 #include <ptrauth.h>
 #include <mach-o/dyld.h>
@@ -7769,6 +7770,16 @@ HM_REFUSES_OUT_LOUD
 
 - (instancetype)initWithHakiosQueue:(HakiosMetalCommandQueue *)queue
 {
+	/* (the window server: each thread that makes command buffers at user-interactive QoS, once, as upstream's
+	 * ArcturusEngine does (0988e7a3) -- on the Quest under TCG wakeboardd's and the apps' threads crowd backboardd's) */
+	if (hm_window_server()) {
+		static __thread bool qosSet;
+
+		if (!qosSet) {
+			qosSet = true;
+			(void)pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+		}
+	}
 	/* what IOGPUMetalCommandBuffer sends to super. THIS CALL BLOCKS when the queue's semaphore is empty, so by the
 	 * time it returns a slot is held and owed (see -hakiosPaySlot) */
 	self = [super initWithQueue:queue retainedReferences:YES synchronousDebugMode:NO];
