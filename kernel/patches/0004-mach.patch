@@ -452,8 +452,8 @@ diff --git a/osfmk/kern/startup.c b/osfmk/kern/startup.c
  #include <security/mac_mach_internal.h>
  #if CONFIG_VNGUARD
  extern void vnguard_policy_init(void);
-+extern void minimac_policy_init(void);
  #endif
++extern void minimac_policy_init(void);   /* (outside CONFIG_VNGUARD, which RELEASE has not: called whatever it is) */
  #endif
  
 @@ -834,6 +835,9 @@ kernel_bootstrap_thread(void)

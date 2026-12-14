@@ -21,6 +21,20 @@
  * Anything else stays an undefined instruction (EXC_BAD_INSTRUCTION), as before. The first few
  * emulations of each kind are logged with the process and the address.
  */
+/* the saved state's setters this emulation needs: thread_status.h declares them only for DTRACE, KDP's debugging,
+ * XNUPOST or DEVELOPMENT, and a RELEASE build has none of those (before the first include: mach_types.h brings it in) */
+#ifndef HAS_SET_SAVED_STATE_PC
+#define HAS_SET_SAVED_STATE_PC          1
+#endif
+#ifndef HAS_SET_SAVED_STATE_LR
+#define HAS_SET_SAVED_STATE_LR          1
+#endif
+#ifndef HAS_SET_SAVED_STATE_REG
+#define HAS_SET_SAVED_STATE_REG         1
+#endif
+#ifndef HAS_SET_SAVED_STATE_CPSR
+#define HAS_SET_SAVED_STATE_CPSR        1
+#endif
 #include <mach/mach_types.h>
 #include <mach/arm/thread_status.h>
 #include <kern/task.h>

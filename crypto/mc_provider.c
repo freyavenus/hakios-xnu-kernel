@@ -48,7 +48,9 @@
 #endif
 
 extern void read_random(void *buffer, u_int numBytes);
+#ifndef printf   /* (RELEASE's kern/misc_protos.h makes printf a macro that drops its arguments) */
 extern int printf(const char *format, ...) __printflike(1, 2);
+#endif
 
 /* ------------------------------------------------------- kernel PRNG --- */
 

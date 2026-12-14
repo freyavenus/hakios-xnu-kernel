@@ -26,6 +26,9 @@
 #include <vm/vm_shared_region.h>
 #include <vm/vm_shared_region_xnu.h>
 
+/* (bsd's, declared as bsd_arm64.c does: in a DEVELOPMENT build a header on the way brings it in, in RELEASE none does) */
+extern int proc_pid(struct proc *);
+
 extern char *proc_name_address(struct proc *p);
 
 void user_exception_trace(exception_type_t exception, mach_exception_data_t code, mach_msg_type_number_t count, thread_t thread);

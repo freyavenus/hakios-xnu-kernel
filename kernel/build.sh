@@ -110,6 +110,11 @@ for t in mig migcom tcsh unifdef unzbm; do link "$RD/host/bin/$t" host/bin/$t; d
 GAWK=$(command -v gawk) || die "GNU awk (gawk) is needed: the kernel's syscall table is generated with it"
 link "$GAWK" host/bin/awk
 link tcsh host/bin/csh
+# the builder's name in the kernel's version string ("Darwin Kernel Version ...; NAME:xnu/BUILD/obj/..."), which
+# config/newvers.pl asks of whoami: hakios (KERNEL_BUILDER=NAME), not the login of whoever built it
+printf '#!/bin/sh\necho %s\n' "${KERNEL_BUILDER:-hakios}" > host/bin/whoami
+chmod +x host/bin/whoami
+export PATH="$XNUDEPS/host/bin:$PATH"
 # kernel/deps' wrappers, and the iig and clang wrappers of this release (kernel/host: xnu-12377's DriverKit
 # headers, and the Apple-only flags xnu-12377 adds)
 for t in codesign install plutil sw_vers xcrun; do link "$BD/host/bin/$t" host/bin/$t; done
@@ -218,12 +223,16 @@ fi
 # a build directory and kept while nothing it is made from changes: an older date, which is still a floor.)
 KERNEL_BUILD_DATE=${KERNEL_BUILD_DATE:-$(LC_ALL=C date -u)}
 export KERNEL_BUILD_DATE
+# (LDFLAGS_KERNEL_ONLY_CONFIG_RELEASEARM64 empty: a RELEASE kernel keeps every symbol, as DEVELOPMENT does. Apple's
+# RELEASE link keeps only all-kpi.exp's, which name DriverKit's iig-generated methods the shims here do not define, and
+# this kernel loads no kexts to export them to)
 xnumake() {
 	HOST_CC="clang -include $XNUDEPS/hostinc/hostcompat.h -I$XNUDEPS/hostinc -Wno-unused-command-line-argument -Wno-error=implicit-function-declaration"
 	(cd "$XNU_SRC" && XNU_KERNEL_BUILD=1 make DEFAULT_TARGET=build HAKIOS_OBJECTS="$WIFI_OBJECT" SDKROOT=iphoneos ARCH_CONFIGS="$ARCH_CONFIG" MACHINE_CONFIGS="$MACHINE_CONFIG" \
 		KERNEL_CONFIGS="$KERNEL_CONFIG" ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG=$XNU_ARCH RC_DARWIN_KERNEL_VERSION=${UPSTREAM_TAG#xnu-} \
 		BUILD_WERROR="$BUILD_WERROR" BUILD_LTO="$BUILD_LTO" DO_CTFMERGE=0 BUILD_DSYM=0 PLUTIL=plutil \
 		HOST_CC="$HOST_CC" \
+		LDFLAGS_KERNEL_ONLY_CONFIG_RELEASEARM64= \
 		HOST_FLEX=flex HOST_BISON=bison HOST_GM4=m4 CC=xnu-clang CXX=xnu-clang++ LOGCOLORS=n "$@")
 }
 
