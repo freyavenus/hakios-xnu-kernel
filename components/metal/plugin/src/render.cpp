@@ -113,6 +113,13 @@ uint32_t eventNumberFor(uint32_t gen, vgt_event_type e) {
     }
 }
 
+// CP_EVENT_WRITE7's ZPASS_DONE with the sample count written by the event itself, at its address (adreno_pm4.xml):
+// WRITE_SAMPLE_COUNT, and SAMPLE_COUNT_END_OFFSET to write it at the address + 16 instead. The A740 (a7xx_gen2,
+// has_event_write_sample_count) counts only this way: turnip never sets RB_SAMPLE_COUNT_ADDR on it. (Here and not in
+// a7xx.hpp: the headers are part of the stage cache's key, guest-metal.sh, and a seed dies with any change to them.)
+constexpr uint32_t kEventWrite7SampleCount = 1u << 12;
+constexpr uint32_t kEventWrite7SampleCountEnd = 1u << 13;
+
 void eventFor(pm4::Stream& st, uint32_t gen, vgt_event_type e) {
     if (gen >= 7) {
         uint32_t w = a7xx::eventWrite7_0(eventNumberFor(gen, e), false);
@@ -2512,8 +2519,16 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
             stream.packet(pm4::kMemWrite, w, 4);
         }
         reg(stream, REG_A6XX_RB_SAMPLE_COUNT_CONTROL, A6XX_RB_SAMPLE_COUNT_CONTROL_COPY);
-        reg64(stream, REG_A6XX_RB_SAMPLE_COUNT_ADDR, snapshots);
-        eventFor(stream, o.gen, ZPASS_DONE);
+        if (o.gen >= 7) {
+            // (turnip's has_event_write_sample_count path: the A6XX form below never wrote the count on the Quest's
+            // A740, so the end's CP_WAIT_REG_MEM polled forever -- kgsl's "gpu timeout" at backboardd's first
+            // occlusion query, ts 68 in two boots, and its context dead from then on)
+            uint32_t w[3] = {ZPASS_DONE | kEventWrite7SampleCount, uint32_t(snapshots), uint32_t(snapshots >> 32)};
+            stream.packet(CP_EVENT_WRITE, w, 3);
+        } else {
+            reg64(stream, REG_A6XX_RB_SAMPLE_COUNT_ADDR, snapshots);
+            eventFor(stream, o.gen, ZPASS_DONE);
+        }
     }
     if (indirect) {
         // tu_CmdDrawIndirect / tu_CmdDrawIndexedIndirect (tu_cmd_buffer.cc:6385-6423): one draw, the CP reading its
@@ -2547,13 +2562,24 @@ bool encodeDraw(pm4::Stream& stream, const Program& program, const RenderPass& p
         // waited on until it is something else, as turnip does, before the CP reads it (on the phone, without that wait
         // every result came out as the count plus one and the same 0x204cc00e78bf7385)
         const uint64_t end = snapshots + kVisibilityEndAt;
-        uint32_t ones[4] = {uint32_t(end), uint32_t(end >> 32), ~0u, ~0u};
-        stream.packet(pm4::kMemWrite, ones, 4);
-        stream.packet(pm4::kWaitMemWrites, nullptr, 0);
-        reg(stream, REG_A6XX_RB_SAMPLE_COUNT_CONTROL, A6XX_RB_SAMPLE_COUNT_CONTROL_COPY);
-        reg64(stream, REG_A6XX_RB_SAMPLE_COUNT_ADDR, end);
-        eventFor(stream, o.gen, ZPASS_DONE);
-        waitForWordNot(stream, end, ~0u);
+        if (o.gen >= 7) {
+            // A7XX: the end count at snapshots + 16 (= end, kVisibilityEndAt) by the event, then a wait for idle,
+            // turnip's emit_counter_barrier, before the CP reads it
+            static_assert(kVisibilityEndAt == 16, "CP_EVENT_WRITE7's SAMPLE_COUNT_END_OFFSET writes at the address + 16");
+            reg(stream, REG_A6XX_RB_SAMPLE_COUNT_CONTROL, A6XX_RB_SAMPLE_COUNT_CONTROL_COPY);
+            uint32_t w[3] = {ZPASS_DONE | kEventWrite7SampleCount | kEventWrite7SampleCountEnd,
+                             uint32_t(snapshots), uint32_t(snapshots >> 32)};
+            stream.packet(CP_EVENT_WRITE, w, 3);
+            stream.packet(CP_WAIT_FOR_IDLE, nullptr, 0);
+        } else {
+            uint32_t ones[4] = {uint32_t(end), uint32_t(end >> 32), ~0u, ~0u};
+            stream.packet(pm4::kMemWrite, ones, 4);
+            stream.packet(pm4::kWaitMemWrites, nullptr, 0);
+            reg(stream, REG_A6XX_RB_SAMPLE_COUNT_CONTROL, A6XX_RB_SAMPLE_COUNT_CONTROL_COPY);
+            reg64(stream, REG_A6XX_RB_SAMPLE_COUNT_ADDR, end);
+            eventFor(stream, o.gen, ZPASS_DONE);
+            waitForWordNot(stream, end, ~0u);
+        }
         uint32_t w[9] = {CP_MEM_TO_MEM_0_DOUBLE | CP_MEM_TO_MEM_0_NEG_C, uint32_t(result), uint32_t(result >> 32), uint32_t(result), uint32_t(result >> 32),
                          uint32_t(end), uint32_t(end >> 32), uint32_t(snapshots), uint32_t(snapshots >> 32)};
         stream.packet(CP_MEM_TO_MEM, w, 9);
