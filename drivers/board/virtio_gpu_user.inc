@@ -47,9 +47,14 @@ struct gpu_user_client {
 	uint32_t seq;
 	uint32_t queues[USER_QUEUES];      /* the client's submission queues (0: a free slot) */
 	uint32_t pending_queue, pending_fence;   /* the one submission in flight, on that queue */
+	uint64_t pending_since;            /* when it was sent (mach_absolute_time) */
+	bool blamed;                       /* (its hang said once: gpu_user_blame) */
 	bool failed;
 	struct gpu_user_bo bos[USER_BO_COUNT];
 };
+
+#define GPU_USER_BLAME_S 30         /* (under TCG an ordinary submission can take 5-14 s; metal_patience= is 60) */
+static void gpu_user_blame(struct gpu_user_client *c, uint32_t queue, uint32_t fence, int32_t answer);
 
 static struct {
 	uint32_t scanout, scanout_width, scanout_height, scanout_format;
@@ -513,9 +518,20 @@ gpu_user_execute(struct gpu_device *d, struct gpu_user_client *c, struct hakios_
 	if (args->command == MSM_CCMD_GEM_SUBMIT) {
 		c->pending_queue = args->data[1];
 		c->pending_fence = args->data[4];
+		c->pending_since = mach_absolute_time();
+		c->blamed = false;
 	} else if (args->command == MSM_CCMD_WAIT_FENCE && args->response[1] == 0 &&
 	    args->data[0] == c->pending_queue && args->data[1] == c->pending_fence) {
 		c->pending_fence = 0;
+	} else if (args->command == MSM_CCMD_WAIT_FENCE && c->pending_fence && !c->blamed &&
+	    args->data[0] == c->pending_queue && args->data[1] == c->pending_fence) {
+		uint64_t ns;
+
+		absolutetime_to_nanoseconds(mach_absolute_time() - c->pending_since, &ns);
+		if ((int32_t)args->response[1] != -110 || ns >= (uint64_t)GPU_USER_BLAME_S * NSEC_PER_SEC) {
+			c->blamed = true;
+			gpu_user_blame(c, args->data[0], args->data[1], (int32_t)args->response[1]);
+		}
 	} else if (args->command == MSM_CCMD_IOCTL_SIMPLE && args->response[1] == 0) {
 		if (args->data[0] == DRM_IOCTL_MSM_SUBMITQUEUE_NEW)
 			c->queues[gpu_user_queue_slot(c, 0)] = args->response[4];
@@ -523,6 +539,28 @@ gpu_user_execute(struct gpu_device *d, struct gpu_user_client *c, struct hakios_
 			c->queues[gpu_user_queue_slot(c, args->data[1])] = 0;
 	}
 	return 0;
+}
+
+/* Hang blame (the idea of upstream's BoardGPU, e0a081ab): a submission the host's GPU has not passed in
+ * GPU_USER_BLAME_S seconds, said once with its process, queue and fence; and a fence wait the host answers with an
+ * error other than "not yet". On the Quest one hung submission (kgsl's "gpu timeout ctx 20 ts 68") left backboardd's
+ * context dead and every later wait unanswered, and only the Quest's own kernel log said what had happened. */
+
+static void
+gpu_user_blame(struct gpu_user_client *c, uint32_t queue, uint32_t fence, int32_t answer)
+{
+	char name[64] = "?";
+	uint64_t ns = 0;
+
+	proc_name(c->owner, name, sizeof(name));
+	if (c->pending_since != 0)
+		absolutetime_to_nanoseconds(mach_absolute_time() - c->pending_since, &ns);
+	if (answer == -110)
+		printf("virtio-gpu: hang blame: %s[%d]'s submission (queue %u, fence %u) not done by the GPU after %llu s\n",
+		    name, c->owner, queue, fence, ns / NSEC_PER_SEC);
+	else
+		printf("virtio-gpu: hang blame: %s[%d]'s fence %u (queue %u) answered %d by the host, %llu s after it was sent\n",
+		    name, c->owner, fence, queue, answer, ns / NSEC_PER_SEC);
 }
 
 static int
