@@ -1728,9 +1728,17 @@ std::string stageCacheWritable(const std::string& name) {
 }
 
 // HAKIOS_METAL_CACHE_DUMP=FD (the plug-in's boot-arg metal_cache_dump=1): a stage just put into the cache written out on
-// FD too, whole, as lines "HMSTAGE NAME PART/PARTS BASE64" -- the VM's console, from which the host takes the stages into the
-// next system image's seed (tools/metal-cache-from-log.py), the cache itself being lost with /private/var at every boot.
-// One write a line, so that another thread's or process's lines on the console fall between them, never inside one.
+// FD too, whole, as lines "HMSTAGE NAME PART/PARTS SUM BASE64" and a last "HMSTEND NAME BYTES SUM" -- the VM's console,
+// from which the host takes the stages into the next system image's seed (tools/metal-cache-from-log.py), the cache
+// itself being lost with /private/var at every boot. One write a line, so that another thread's or process's lines on the
+// console fall between them; a console still breaks into one now and then (a kernel printf in the middle of a line), so
+// each line's SUM (FNV-1a of "NAME PART/PARTS BASE64", 8 hex digits) and the end's (of the stage's bytes) let the host keep
+// only what came through whole.
+static uint32_t stageDumpSum(const char* p, size_t n, uint32_t h = 2166136261u) {
+    for (size_t i = 0; i < n; i++) h = (h ^ uint8_t(p[i])) * 16777619u;
+    return h;
+}
+
 static void stageCacheDump(const std::string& path, const std::string& bytes) {
     const char* env = getenv("HAKIOS_METAL_CACHE_DUMP");
     if (env == nullptr || env[0] == 0) return;
@@ -1749,13 +1757,19 @@ static void stageCacheDump(const std::string& path, const std::string& bytes) {
         b64 += i + 1 < bytes.size() ? kB64[n >> 6 & 63] : '=';
         b64 += i + 2 < bytes.size() ? kB64[n & 63] : '=';
     }
-    constexpr size_t kChunk = 768;   // (a console line the kernel's printf and the serial log keep whole)
+    constexpr size_t kChunk = 512;   // (shorter lines: fewer of them broken into)
     const size_t parts = (b64.size() + kChunk - 1) / kChunk;
+    char sum[16];
     for (size_t k = 0; k < parts; k++) {
-        const std::string line = "HMSTAGE " + name + " " + std::to_string(k + 1) + "/" + std::to_string(parts) + " " +
-                                 b64.substr(k * kChunk, kChunk) + "\n";
+        const std::string body = name + " " + std::to_string(k + 1) + "/" + std::to_string(parts) + " ";
+        const std::string chunk = b64.substr(k * kChunk, kChunk);
+        snprintf(sum, sizeof(sum), "%08x", stageDumpSum(chunk.data(), chunk.size(), stageDumpSum(body.data(), body.size())));
+        const std::string line = "HMSTAGE " + body + sum + " " + chunk + "\n";
         (void)!write(fd, line.data(), line.size());
     }
+    snprintf(sum, sizeof(sum), "%08x", stageDumpSum(bytes.data(), bytes.size()));
+    const std::string end = "HMSTEND " + name + " " + std::to_string(bytes.size()) + " " + sum + "\n";
+    (void)!write(fd, end.data(), end.size());
 }
 
 void stageCacheSave(const std::string& path, const CompiledStage& s) {
